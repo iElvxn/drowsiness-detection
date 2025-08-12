@@ -1,0 +1,89 @@
+import cv2
+import numpy as np
+from tensorflow.keras.models import load_model
+from collections import deque
+import time
+
+# Load trained model
+model = load_model("./models/drowsiness_detection_final.h5")
+
+# Classes from your dataset
+classes = ['Closed', 'Open', 'yawn', 'no_yawn']
+
+# Haar cascade classifiers
+face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+eye_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_eye.xml")
+mouth_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_smile.xml")
+
+# History for state tracking
+eye_history = deque(maxlen=15)   # last ~0.5 sec at 30fps
+yawn_history = deque(maxlen=30)  # last ~1 sec
+
+# Thresholds
+CLOSED_EYE_FRAMES = 15  # ~0.5 sec
+YAWN_FRAMES = 10        # ~0.3 sec
+
+# Video capture
+cap = cv2.VideoCapture(0)
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    faces = face_cascade.detectMultiScale(gray, 1.3, 5)
+
+    for (x, y, w, h) in faces:
+        cv2.rectangle(frame, (x, y), (x+w, y+h), (255, 255, 255), 2)
+        face_roi = frame[y:y+h, x:x+w]
+
+        # Detect eyes
+        eyes = eye_cascade.detectMultiScale(cv2.cvtColor(face_roi, cv2.COLOR_BGR2GRAY))
+        for (ex, ey, ew, eh) in eyes:
+            eye_img = face_roi[ey:ey+eh, ex:ex+ew]
+            eye_img = cv2.cvtColor(eye_img, cv2.COLOR_BGR2GRAY)           # Convert to grayscale
+            eye_img = cv2.resize(eye_img, (256, 256))                     # Resize to 256x256
+            eye_img = eye_img / 255.0                                     # Normalize
+            eye_img = np.expand_dims(eye_img, axis=-1)                    # Add channel dimension
+            eye_img = np.expand_dims(eye_img, axis=0)                     # Add batch dimension
+
+            pred = classes[np.argmax(model.predict(eye_img, verbose=0))]
+            eye_history.append(pred)
+
+        # Detect mouth (yawn)
+        mouths = mouth_cascade.detectMultiScale(cv2.cvtColor(face_roi, cv2.COLOR_BGR2GRAY), 1.7, 20)
+        for (mx, my, mw, mh) in mouths:
+            mouth_img = face_roi[my:my+mh, mx:mx+mw]
+            mouth_img = cv2.cvtColor(mouth_img, cv2.COLOR_BGR2GRAY)       # Convert to grayscale
+            mouth_img = cv2.resize(mouth_img, (256, 256))                 # Resize to 256x256
+            mouth_img = mouth_img / 255.0                                 # Normalize
+            mouth_img = np.expand_dims(mouth_img, axis=-1)                # Add channel dimension
+            mouth_img = np.expand_dims(mouth_img, axis=0)                 # Add batch dimension
+
+            pred = classes[np.argmax(model.predict(mouth_img, verbose=0))]
+            yawn_history.append(pred)
+
+    # Show latest predictions on frame
+    if len(eye_history) > 0:
+        cv2.putText(frame, f"Eye: {eye_history[-1]}", (10, 100), cv2.FONT_HERSHEY_SIMPLEX,
+                    1, (255, 255, 0), 2)
+    if len(yawn_history) > 0:
+        cv2.putText(frame, f"Mouth: {yawn_history[-1]}", (10, 140), cv2.FONT_HERSHEY_SIMPLEX,
+                    1, (0, 255, 255), 2)
+
+    # Drowsiness logic
+    closed_count = sum(1 for p in eye_history if p == 'Closed')
+    yawn_count = sum(1 for p in yawn_history if p == 'yawn')
+
+    if closed_count >= CLOSED_EYE_FRAMES or yawn_count >= YAWN_FRAMES:
+        cv2.putText(frame, "DROWSY!", (50, 50), cv2.FONT_HERSHEY_SIMPLEX,
+                    1.5, (0, 0, 255), 3)
+
+    cv2.imshow("Drowsiness Detection", frame)
+
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+cap.release()
+cv2.destroyAllWindows()
